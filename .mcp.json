@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "botify": {
+      "type": "http",
+      "url": "https://mcp.botify.com/"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "botify",
+  "description": "Botify plugins for AI agents",
+  "owner": {
+    "name": "Botify",
+    "url": "https://www.botify.com"
+  },
+  "plugins": [
+    {
+      "name": "botify",
+      "source": "./",
+      "description": "Your work is moving into AI tools. Your Botify data should move with it. Botify MCP connects the AI assistants you already use \u2014 ChatGPT, Claude, and your own \u2014 straight to Botify, so anyone on your team can get answers and get work done without opening the platform.",
+      "category": "Data & Analytics",
+      "version": "1.0.0",
+      "author": {
+        "name": "Botify"
+      },
+      "homepage": "https://www.botify.com/"
+    }
+  ]
+}
