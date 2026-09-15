@@ -57,14 +57,13 @@ administrator can disable agent access for the whole account.
 | Component | Status |
 | --- | --- |
 | Connection to Botify | ✅ Available now |
-| Skills — ready-made workflows | 🚧 Coming |
+| Skills — ready-made workflows | ✅ Available now |
 
-Skills will arrive in later releases. Nothing to reinstall or reconfigure — your agent picks them up
+More skills arrive in later releases. Nothing to reinstall or reconfigure — your agent picks them up
 on its own.
 
-With the skills, the package carries a manifest in each client's own format. This enables the same
-repository to install cleanly in every LLM (e.g., Claude, Cursor, Copilot), with no per-client
-variant to choose.
+The package carries a manifest in each client's own format. This enables the same repository to
+install cleanly in every LLM (e.g., Claude, Cursor, Copilot), with no per-client variant to choose.
 
 ## Something not working?
 

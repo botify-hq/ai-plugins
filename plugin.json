@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "botify",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Your work is moving into AI tools. Your Botify data should move with it. Botify MCP connects the AI assistants you already use \u2014 ChatGPT, Claude, and your own \u2014 straight to Botify, so anyone on your team can get answers and get work done without opening the platform.",
   "author": {
     "name": "Botify",
