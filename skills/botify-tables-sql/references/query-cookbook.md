@@ -58,7 +58,8 @@ SELECT DATE(ts) AS day,
        COUNT(*) AS hits,
        ROUND(100 * COUNTIF(http_code = 404) / COUNT(*), 1) AS pct_404,
        ROUND(100 * COUNTIF(http_code BETWEEN 300 AND 399) / COUNT(*), 1) AS pct_3xx
-FROM catalog.logs_google_crawls_YYYYMM
+FROM catalog.logs_google_crawls
+WHERE DATE(ts) BETWEEN 'START' AND 'END'
 GROUP BY day ORDER BY day
 ```
  
@@ -66,7 +67,8 @@ GROUP BY day ORDER BY day
  
 ```sql
 WITH crawled AS (
-  SELECT DISTINCT url_hash FROM catalog.logs_google_crawls_YYYYMM
+  SELECT DISTINCT url_hash FROM catalog.logs_google_crawls
+  WHERE DATE(ts) BETWEEN 'START' AND 'END'
 )
 SELECT COUNT(*) AS never_crawled
 FROM catalog.crawl_pages_YYYYMMDD c
@@ -74,23 +76,24 @@ LEFT JOIN crawled g USING (url_hash)
 WHERE c.compliant__is_compliant AND g.url_hash IS NULL
 ```
  
-**Top crawled URLs** (join to resolve URL strings; NULL joins = out-of-scope URLs, expected):
+**Top crawled URLs** (the logs tables carry the URL):
  
 ```sql
-SELECT u.url, COUNT(*) AS hits
-FROM catalog.logs_google_crawls_YYYYMM l
-LEFT JOIN catalog.logs_urls u USING (url_hash)
-GROUP BY u.url ORDER BY hits DESC LIMIT 50
+SELECT url, COUNT(*) AS hits
+FROM catalog.logs_google_crawls
+WHERE DATE(ts) BETWEEN 'START' AND 'END'
+GROUP BY url ORDER BY hits DESC LIMIT 50
 ```
  
-**Googlebot mix by bot type** (mobile vs desktop vs Ads vs Inspection Tool — decode
-`bot_id` from `tables_schema`; see the skill for the two bot_id namespaces):
+**Googlebot mix by bot type** (mobile vs desktop vs Ads vs Inspection Tool — grouped on
+`bot_name`; see the skill for the two bot_id namespaces):
  
 ```sql
-SELECT bot_id, COUNT(*) AS hits,
+SELECT bot_name, COUNT(*) AS hits,
        ROUND(100 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS pct
-FROM catalog.logs_google_crawls_YYYYMM
-GROUP BY bot_id ORDER BY hits DESC
+FROM catalog.logs_google_crawls
+WHERE DATE(ts) BETWEEN 'START' AND 'END'
+GROUP BY bot_name ORDER BY hits DESC
 ```
  
 Watch for `Google Inspection Tool` (URL Inspection / Search Console usage, not organic
@@ -99,10 +102,25 @@ reporting crawl budget, or report them separately.
  
 ## 3. SEO — Search Console trends
  
-`search_console_flat` supports direct date filtering and a `branded` boolean. The search
-term column is `keyword`; `clicks`/`impressions` are FLOAT (CAST for display). Before any
-"last N days" analysis, run `SELECT MAX(date) FROM catalog.search_console_flat` — GSC data
-lags a few days, so anchor the window on that date.
+Totals for the site or per keyword read `search_console_by_property`; per-URL
+breakdowns and joins with crawl or logs read `search_console`, which counts an impression
+once per URL shown. Both support direct date filtering and a `branded` boolean. The search
+term column is `keyword`; `clicks`/`impressions` are FLOAT in `search_console` (CAST for
+display). Before any
+"last N days" analysis, read the last day with data (`time_filter.date_end` of the table in
+`tables_list` / `tables_schema`) — GSC data lags a few days, so anchor the window on that
+date.
+ 
+**Site totals, as Search Console reports them:**
+ 
+```sql
+SELECT SUM(clicks) AS clicks, SUM(impressions) AS impressions,
+       ROUND(SAFE_DIVIDE(SUM(clicks), SUM(impressions)) * 100, 2) AS ctr,
+       ROUND(SAFE_DIVIDE(SUM(avg_position * impressions), SUM(impressions)), 1) AS avg_position
+FROM catalog.search_console_by_property
+WHERE date BETWEEN 'YYYY-MM-DD' AND 'YYYY-MM-DD'
+  AND IFNULL(search_type, 'WEB') = 'WEB'
+```
  
 **Daily clicks/impressions, brand vs non-brand:**
  
@@ -110,9 +128,10 @@ lags a few days, so anchor the window on that date.
 SELECT date, branded,
        SUM(clicks) AS clicks, SUM(impressions) AS impressions,
        ROUND(SAFE_DIVIDE(SUM(clicks), SUM(impressions)) * 100, 2) AS ctr,
-       ROUND(SAFE_DIVIDE(SUM(avg_position * clicks), SUM(clicks)), 1) AS avg_position
-FROM catalog.search_console_flat
+       ROUND(SAFE_DIVIDE(SUM(avg_position * impressions), SUM(impressions)), 1) AS avg_position
+FROM catalog.search_console_by_property
 WHERE date >= 'YYYY-MM-DD'
+  AND IFNULL(search_type, 'WEB') = 'WEB'
 GROUP BY date, branded ORDER BY date
 ```
  
@@ -120,11 +139,13 @@ GROUP BY date, branded ORDER BY date
  
 ```sql
 WITH cur AS (
-  SELECT keyword, SUM(clicks) AS c FROM catalog.search_console_flat
-  WHERE date BETWEEN 'W2_START' AND 'W2_END' GROUP BY keyword
+  SELECT keyword, SUM(clicks) AS c FROM catalog.search_console_by_property
+  WHERE date BETWEEN 'W2_START' AND 'W2_END' AND IFNULL(search_type, 'WEB') = 'WEB'
+  GROUP BY keyword
 ), prev AS (
-  SELECT keyword, SUM(clicks) AS c FROM catalog.search_console_flat
-  WHERE date BETWEEN 'W1_START' AND 'W1_END' GROUP BY keyword
+  SELECT keyword, SUM(clicks) AS c FROM catalog.search_console_by_property
+  WHERE date BETWEEN 'W1_START' AND 'W1_END' AND IFNULL(search_type, 'WEB') = 'WEB'
+  GROUP BY keyword
 )
 SELECT COALESCE(cur.keyword, prev.keyword) AS keyword,
        IFNULL(prev.c, 0) AS clicks_prev, IFNULL(cur.c, 0) AS clicks_cur,
@@ -135,29 +156,31 @@ ORDER BY delta ASC LIMIT 25
  
 ## 4. GEO — AI bot crawl behavior
  
-Log families for AI: `logs_openai_crawls_YYYYMM`, `logs_other_ai_bots_crawls_YYYYMM`
-(plus `_visits_` counterparts). Cross-month ranges: explicit UNION ALL.
-`bot_id` now carries an enum in `tables_schema` — decode it instead of reporting raw ids
-(see the skill), but keep the enum scoped to the family you queried.
+Log families for AI: `logs_openai_crawls`, `logs_other_ai_bots_crawls`
+(plus `_visits` counterparts). Each spans every month: filter `ts` in the SELECT reading it.
+Report `bot_name` rather than raw `bot_id` (see the skill); its values are scoped to the
+family you queried.
  
 **Week-over-week AI crawl volume by family and bot:**
  
 ```sql
 WITH hits AS (
-  SELECT 'openai' AS family, ts, bot_id, http_code
-  FROM catalog.logs_openai_crawls_YYYYMM
+  SELECT 'openai' AS family, ts, bot_name, http_code
+  FROM catalog.logs_openai_crawls
+  WHERE DATE(ts) BETWEEN 'W1_START' AND 'W2_END'
   UNION ALL
-  SELECT 'other_ai', ts, bot_id, http_code
-  FROM catalog.logs_other_ai_bots_crawls_YYYYMM
+  SELECT 'other_ai', ts, bot_name, http_code
+  FROM catalog.logs_other_ai_bots_crawls
+  WHERE DATE(ts) BETWEEN 'W1_START' AND 'W2_END'
 )
-SELECT family, bot_id,
+SELECT family, bot_name,
        COUNTIF(DATE(ts) BETWEEN 'W1_START' AND 'W1_END') AS w1,
        COUNTIF(DATE(ts) BETWEEN 'W2_START' AND 'W2_END') AS w2,
        ROUND(100 * SAFE_DIVIDE(
          COUNTIF(DATE(ts) BETWEEN 'W2_START' AND 'W2_END') -
          COUNTIF(DATE(ts) BETWEEN 'W1_START' AND 'W1_END'),
          COUNTIF(DATE(ts) BETWEEN 'W1_START' AND 'W1_END')), 1) AS wow_pct
-FROM hits GROUP BY family, bot_id ORDER BY w2 DESC
+FROM hits GROUP BY family, bot_name ORDER BY w2 DESC
 ```
  
 **Training crawlers vs answer-time fetchers.** The distinction drives the recommendation:
@@ -175,9 +198,11 @@ SELECT CASE
        COUNT(*) AS hits,
        ROUND(100 * COUNTIF(http_code = 403) / COUNT(*), 1) AS pct_403
 FROM (
-  SELECT bot_id, http_code FROM catalog.logs_openai_crawls_YYYYMM
+  SELECT bot_id, http_code FROM catalog.logs_openai_crawls
+  WHERE DATE(ts) BETWEEN 'START' AND 'END'
   UNION ALL
-  SELECT bot_id, http_code FROM catalog.logs_other_ai_bots_crawls_YYYYMM
+  SELECT bot_id, http_code FROM catalog.logs_other_ai_bots_crawls
+  WHERE DATE(ts) BETWEEN 'START' AND 'END'
 )
 GROUP BY intent ORDER BY hits DESC
 ```
@@ -192,7 +217,8 @@ a different remediation than 404 waste):
 SELECT bot_id, COUNT(*) AS hits,
        ROUND(100 * COUNTIF(http_code = 403) / COUNT(*), 1) AS pct_403,
        ROUND(100 * COUNTIF(http_code = 0) / COUNT(*), 1) AS pct_aborted
-FROM catalog.logs_other_ai_bots_crawls_YYYYMM
+FROM catalog.logs_other_ai_bots_crawls
+WHERE DATE(ts) BETWEEN 'START' AND 'END'
 GROUP BY bot_id HAVING hits > 100 ORDER BY hits DESC
 ```
  
@@ -200,8 +226,9 @@ GROUP BY bot_id HAVING hits > 100 ORDER BY hits DESC
  
 ```sql
 SELECT c.url_hash IS NOT NULL AS in_crawl_scope, COUNT(*) AS hits
-FROM catalog.logs_openai_crawls_YYYYMM l
+FROM catalog.logs_openai_crawls l
 LEFT JOIN catalog.crawl_pages_YYYYMMDD c USING (url_hash)
+WHERE DATE(l.ts) BETWEEN 'START' AND 'END'
 GROUP BY in_crawl_scope
 ```
  
@@ -212,10 +239,10 @@ GROUP BY in_crawl_scope
  
 ```sql
 WITH crawls AS (
-  SELECT COUNT(*) AS n FROM catalog.logs_openai_crawls_YYYYMM
+  SELECT COUNT(*) AS n FROM catalog.logs_openai_crawls
   WHERE DATE(ts) BETWEEN 'START' AND 'END'
 ), visits AS (
-  SELECT COUNT(*) AS n FROM catalog.logs_openai_visits_YYYYMM
+  SELECT COUNT(*) AS n FROM catalog.logs_openai_visits
   WHERE DATE(ts) BETWEEN 'START' AND 'END'
 )
 SELECT crawls.n AS crawl_hits, visits.n AS referral_visits,
@@ -594,7 +621,7 @@ WITH sw AS (
   GROUP BY urlFnv64Hash
 ), g AS (
   SELECT url_hash, COUNT(*) AS googlebot_hits
-  FROM catalog.logs_google_crawls_YYYYMM
+  FROM catalog.logs_google_crawls
   WHERE DATE(ts) BETWEEN 'START' AND 'END'
   GROUP BY url_hash
 )
@@ -608,7 +635,7 @@ dispatcher, log tables see everything the origin/CDN logged. A URL with log hits
 SpeedWorkers rows is a routing gap, which is a finding in itself.
  
 - **Optimization → ranking**: aggregate `pageworkers_served_pages.logger_actions` per URL
-  for the weeks before and after a version change, then join to `search_console_flat` on
+  for the weeks before and after a version change, then join to `search_console` on
   `url` for the same windows. Anchor the windows on `list_annotations` deployment dates
   when they exist, and state plainly that this is correlation.
 ---
@@ -618,12 +645,15 @@ SpeedWorkers rows is a routing gap, which is a finding in itself.
 Translate query outputs into decision-ready findings: share of crawl budget wasted,
 compliant-but-never-crawled page counts, blocked AI bot share, WoW deltas with dates of
 inflection, and crawl-to-visit ratios. Always state the data window and the crawl
-snapshot date used. Flag origin-health co-signals (rising 0/502/504 alongside crawl
+snapshot date used. Where a table reports a `retention_floor`, that date is the start of
+the window whatever the query asked for: a recipe reaching further back returns nothing
+from before it, in the logs and in SpeedWorkers / PageWorkers alike. Say the window was
+cut by retention rather than presenting the gap as a drop in the data. Flag origin-health co-signals (rising 0/502/504 alongside crawl
 spikes) as infrastructure findings distinct from SEO findings.
  
 For SpeedWorkers and PageWorkers specifically, lead with the delivery-side business
 metrics — delivered share, cache-hit rate, speed gain vs origin at p50 and p95, share of
 bot requests falling back to origin and why — then the health metrics (QC failures,
-module error rates by version). Always decode enum values into names in the deliverable,
-state `requestType = 0` filtering, and keep unmapped codes visible as `code_N` rather
-than dropping them.
+module error rates by version). Always report names, not codes, in the deliverable: use
+the `*Name` columns (`'unknown'` marks codes missing from the enum), and state
+`requestType = 0` filtering.

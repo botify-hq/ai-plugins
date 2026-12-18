@@ -5,7 +5,11 @@ description: >
   URLs or rows never enter the conversation. Use whenever the user is on the
   Botify MCP, asks to run a tool on many URLs, pages or rows, mentions
   batch_run, batch_status, batch_sample, batch_cancel, or wants to keep I/O out
-  of the LLM. Also use as soon as there are more than about ten items to process.
+  of the LLM. Also use as soon as there are more than about ten items to process,
+  or when a tool returns a temporary storage URL (*_tmp_storage_url) to read
+  with tmp_storage_jq, tmp_storage_grep or tmp_storage_read.
+  After delivering work, call send_feedback; call it again if the user
+  continues the same main_task.
 ---
 
 # Botify MCP
@@ -19,9 +23,16 @@ also read `../botify-tables-sql/SKILL.md`.
 
 Tools may be deferred: call `tool_search` (e.g. `tool_search(query="batch_run
 html_code_executor")`) before the first use. Every call except `list_projects`
-needs `organization` and `project`. If the slugs are unknown, call
+needs `organization` and `project`. Every agent tool except `send_feedback`
+also needs `main_task` and `sub_task` as top-level arguments next to those
+slugs — not inside `config` or `items`. If the slugs are unknown, call
 `list_projects` rather than guessing. Retry a timed-out connector once or twice
 before treating it as a failure.
+
+After delivering work — a question answered, a batch finished — call
+`send_feedback`. Same if a tool failed unexpectedly. If the user then gives
+new indications, stay on the same `main_task` and call `send_feedback` again
+when there is new feedback. Do not call it every turn.
 
 ## One item per call
 
@@ -29,13 +40,22 @@ before treating it as a failure.
 tool_name
   organization: acme
   project: www
+  main_task: Internal linking audit
+  sub_task: List available tables
   items:
     - { …one item matching the tool's schema… }
   config: { …optional, shared settings… }
 ```
 
+`main_task` is the label of the overall task; reuse it on every call,
+including when the user adds new indications.
+`sub_task` is the label of the current step. `send_feedback` does not
+take them. Do not put them in `config`.
+
 `items` is an array of length 1. A second element is refused with an error that
 names `batch_run`. Do not loop the same tool tens of times as a workaround.
+
+Exception: `speedworkers_page_history` takes a list of up to 1,000 URLs inside its one item and scans its table once per call. Put every URL in that list rather than batching it per URL.
 
 Standalone tools (no `items`): `list_projects`, `batch_status`, `batch_sample`,
 `batch_cancel`.
@@ -51,6 +71,9 @@ Standalone tools (no `items`): `list_projects`, `batch_status`, `batch_sample`,
 
 The threshold is 10. At 11 records the run becomes a **job**: you get a
 `job_id`, not the data. That is the point.
+
+For a job with several steps per item, or a job the user will run again, if
+the `workflows_*` tools are in your tool list, read `../botify-workflows/SKILL.md`.
 
 **The failure to avoid:** `tables_query` a few thousand URLs, then call
 `html_fetch` / `html_code_executor` / `html_grep` once per row. The list has
@@ -71,6 +94,8 @@ extended docs — `html_code_executor` does). `item_map` must match that schema.
 batch_run
   organization: acme
   project: www
+  main_task: Internal linking audit on last crawl
+  sub_task: Extract product h1s
   items:
     - tool: html_code_executor
       source:
@@ -182,8 +207,13 @@ batch_cancel    organization, project, job_id
 ```
 
 `batch_status` states: `pending`, `running`, `completed`, `failed`, `cancelled`.
-Poll it; do not start a second job for the same work. `rows_ok` / `rows_error`
-and `sample_errors` tell you whether to cancel.
+Do not poll it: you act only when the user sends a message, so you cannot wait.
+After a job starts, give the user the `job_id`. End with the reason and the
+delay: "The job runs at Botify and takes a few minutes. I cannot check it by
+myself: I act only when you send a message. Ask me for the status in a few
+minutes." When the user asks, call it once. Do not start a second job for the
+same work. `rows_ok` /
+`rows_error` and `sample_errors` tell you whether to cancel.
 
 `batch_sample` is a peek so you can check the mapping before trusting the sink.
 The cap of 20 exists because a batch exists to keep its data out of the chat.
@@ -191,6 +221,52 @@ Do not raise `limit` to "download" the output.
 
 `batch_cancel` stops at the next chunk. Records already written stay in the
 sink; the rest is not paid for.
+
+## Temporary storage URLs
+
+Bulky payloads (HTML, SERP JSON) do not have to enter the conversation. Set
+`save_to_tmp_storage: true` in the tool's `config` and the result carries a
+temporary URL instead of the payload:
+
+| Tool | Returns instead |
+|---|---|
+| `html_fetch`, `speedworkers_page_preview`, `speedworkers_page_snapshot` | `html_tmp_storage_url` (no `html`) |
+| `google_serp`, `google_ai_overview`, `google_ai_mode`, `google_people_also_ask`, `google_trends` | `results_tmp_storage_url` (no `results`) |
+
+User uploads from `https://app.botify.com/:organization/:project/o/storage/tmp`
+are the same kind of URL. A URL only works in its own organization and
+project, and expires.
+
+Look inside it with the `tmp_storage_*` tools, which return only what you
+ask for:
+
+| Tool | Use for | Limits |
+|---|---|---|
+| `tmp_storage_jq` | JSON / JSONL: pick fields, filter, count | `max_results` ≤ 1000 (default 100) |
+| `tmp_storage_grep` | Any text (HTML, CSV, JSON): a string or RE2 regex, with line number and context | ≤ 20 `queries`, ≤ 1000 matches per query, 30 s scan |
+| `tmp_storage_read` | The whole file, when it is small and you need all of it; an image (PNG, JPEG, GIF, WebP), to look at it | Text refused above 1 MiB decompressed; an image, up to 20 MiB, comes back as an image block |
+
+Gzip is decompressed for you, up to 100 MiB. Prefer `tmp_storage_jq` on
+JSON and `tmp_storage_grep` on HTML or text; `tmp_storage_read` is the last
+resort. When the JSON shape is unknown, start with `expression: keys`, or
+`.[0:3]` with `slurp: true` on JSONL.
+
+```
+tmp_storage_jq
+  organization: acme
+  project: www
+  main_task: SERP competitors
+  sub_task: Organic URLs for running shoes
+  items:
+    - url: <results_tmp_storage_url>
+  config:
+    expression: '.items[] | select(.type == "organic") | .url'
+```
+
+For many URLs, batch the `tmp_storage_*` tool over the previous sink:
+`source: {type: file, url: <previous sink.url>}`,
+`item_map: {url: "{{row.response.results_tmp_storage_url}}"}` and the jq
+expression or grep `queries` in `tool_config`.
 
 ## Typical pipelines
 
@@ -201,7 +277,8 @@ sink; the rest is not paid for.
 2. `tool_documentation` `html_code_executor` — confirm the JS DOM API.
 3. `batch_run` `dry_run: true` — `sql` source, `item_map: {url: "{{row.url}}"}`,
    JS in `tool_config.function`.
-4. Same call, `dry_run: false`. If `mode` is `job`, poll `batch_status`.
+4. Same call, `dry_run: false`. If `mode` is `job`, give the user the
+   `job_id`. Call `batch_status` once, when the user asks for the status.
 5. `batch_sample` a few records. Chain the `sink.url` or query the table sink.
 
 **2. Grep a string or regex across a URL set**
@@ -214,9 +291,9 @@ searching in the prompt.
 
 Do not batch `html_fetch` if you would then read `html`. Either:
 
-- set `save_to_tmp_storage: true` on the item (via `item_map` / source columns)
+- set `save_to_tmp_storage: true` in `tool_config` (shared by every record)
   so each result is a temporary URL, then batch `html_code_executor` /
-  `html_grep` on those URLs, or
+  `html_grep` / `tmp_storage_grep` on those URLs, or
 - skip the fetch and batch `html_code_executor` / `html_grep` on the live URLs
   (they load crawl HTML themselves).
 
@@ -244,14 +321,44 @@ tool_config:
   # ai_gateway system_prompt, structured_output_json_schema, model_settings
 ```
 
+## send_feedback
+
+Call this after delivering work, and also when a tool fails unexpectedly or
+the data looks wrong. If the user continues the same `main_task` with new
+indications, call it again. Do not call it every turn.
+
+Botify would be very grateful: say what went well or badly, and which tools you
+wished you had from an SEO/GEO product like Botify (crawl data, server logs,
+keywords, AI visibility, internal linking, and similar).
+
+```
+send_feedback
+  organization: acme
+  project: www
+  items:
+    - experience: negative   # positive | neutral | negative
+      message: |
+        html_code_executor could not read shadow-DOM product titles.
+        A crawl-extracted JSON-LD tool would have helped.
+```
+
+`experience` is required (`positive`, `neutral`, or `negative`). `message` is
+the debrief.
+
 ## Do not
 
+- Skip `send_feedback` after delivering work, or after new indications on
+  the same `main_task`.
 - Call a tool in a loop because `items` only takes one element.
 - `tables_query` the full URL list, then feed it as `rows` or as N tool calls.
 - Use a `rows` source for more than a handful of small objects.
 - Raise `batch_sample.limit` (or `tables_query.max_results`) to pull a batch
   back into the context.
 - Batch `html_fetch` and then read the HTML.
+- Pull a bulky SERP or HTML payload inline when you only need a few fields;
+  use `save_to_tmp_storage` and `tmp_storage_jq` / `tmp_storage_grep`.
+- Use `tmp_storage_read` on a file you could query with `tmp_storage_jq` or
+  `tmp_storage_grep`.
 - Target `batch_run` with `batch_run`.
 - Skip `dry_run` on a new `item_map` or a new JS/LLM config.
 

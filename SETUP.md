@@ -35,13 +35,16 @@ on a dead end.
 
 ## Sign-in works, but the tools return nothing
 
-Two causes, and they need different people:
+Three causes, and they need different people:
 
 - **No projects are visible.** The account is real but has no access to any Botify project. The
   user's own Botify administrator grants that.
 - **Calls are refused even though projects exist.** Agent access can be switched off for an entire
   Botify account, and only Botify can switch it back on. Give them the support address,
   help@botify.com.
+- **A Botify employee is refused a customer project.** The error goes on with "Request one at
+  <url>": the slugs are right, and the employee needs an access window on that project. Give them
+  that URL; do not retry or try other slugs.
 
-In both cases the plugin and the connection are fine, so suggest the administrator rather than
-proposing a reinstall.
+In all three cases the plugin and the connection are fine: point to the person named above rather
+than proposing a reinstall.
